@@ -74,7 +74,3 @@ import os
 import xarray as xr
 C = xr.open_zarr(os.path.expanduser("~/minian_results/<animal>/<DAY>/<TRIAL>/minian/C.zarr"))["C"]
 ```
-
-## License
-GPL-3.0 (see `LICENSE`), the same license as [Minian](https://github.com/denisecailab/minian),
-which the notebook is based on.
