@@ -26,6 +26,11 @@ What it does for each trial:
   - executes it in the `minian` kernel, saving the executed notebook, a log,
     and the effective parameters next to the results
   - on error, records it and moves on to the next trial
+
+Where results are saved (on YOUR computer, not the server):
+  ~/minian_results/<ANIMAL>/<DAY>/<TRIAL>/   (~ = your home folder, /Users/<you>)
+  <ANIMAL> is the last folder name in DATA_ROOT. Change RESULTS_ROOT in the
+  CONFIG block to save somewhere else.
 """
 
 import json
@@ -49,7 +54,12 @@ DAY = "2025_07_21"
 # Notebook whose (tuned) cells are reused for every trial.
 TEMPLATE_NB = Path(__file__).resolve().parent / "Minian.ipynb"
 
-# Local scratch + results (lab server is read-only).
+# Where output is saved ON THIS COMPUTER (the lab server is read-only).
+# Path.home() is your home folder (/Users/<you> on a Mac, C:\Users\<you> on Windows),
+# so by default results land in ~/minian_results/<ANIMAL>/<DAY>/<TRIAL>/.
+# To save elsewhere, replace Path.home() / "minian_results" with your own folder,
+# e.g. Path("/Volumes/MyDrive/minian_results"). Keep INTERMEDIATE_ROOT on a fast
+# local disk (not OneDrive or a network drive): those files are large and rewritten often.
 INTERMEDIATE_ROOT = Path.home() / "minian_scratch"  # -> minian_intermediate_<TRIAL>
 RESULTS_ROOT = Path.home() / "minian_results" / DATA_ROOT.name  # -> <DAY>/<TRIAL>/
 
@@ -63,7 +73,7 @@ SKIP_FIRST_TRIAL = True
 # renamed to Trial_1.avi, others still have the Miniscope default 0.avi, 1.avi, ...
 VIDEO_PATTERNS = [r"^Trial_[0-9]+\.avi$", r"^[0-9]+\.avi$"]
 
-# If you drew a motion-correction mask on trial 1, paste the printed `subset_mc`
+# IMPORTANT: if you drew a motion-correction mask on trial 1, paste the printed `subset_mc`
 # here as a Python expression string, e.g. "{'height': slice(10, 190), 'width': slice(5, 195)}".
 # Leave None to use the full frame.
 SUBSET_MC = None
@@ -239,10 +249,11 @@ def main():
     # Snapshot the template so later edits to Minian.ipynb don't change this batch.
     shutil.copy(TEMPLATE_NB, RESULTS_ROOT / day / "template_used.ipynb")
 
-    print(f"Day {day}: running {len(trials)} trials: {trials}\n")
+    print(f"Day {day}: running {len(trials)} trials: {trials}")
+    print(f"Saving results on this computer to: {RESULTS_ROOT / day}\n")
     summary = []
     for k, trial in enumerate(trials, 1):
-        print(f"=== ({k}/{len(trials)}) {trial} ===", flush=True)
+        print(f"=== ({k}/{len(trials)}) {trial} -> {RESULTS_ROOT / day / trial} ===", flush=True)
         status, msg = run_trial(template, day, trial)
         print(f"=== {trial}: {status.upper()} {msg}\n", flush=True)
         summary.append((trial, status, msg))
