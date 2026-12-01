@@ -1,21 +1,23 @@
 """
-Batch-run Minian.ipynb on the remaining trials of one recording day.
+Batch-run Minian.ipynb on every trial of the recording days listed in DAYS.
 
-Workflow per day:
-  1. Run trial 1 manually in Minian.ipynb with interactive = True and tune
+Workflow:
+  1. Run one trial manually in Minian.ipynb with interactive = True and tune
      parameters. SAVE the notebook when done (the tuned values live in Cell 14
      AND in later cells like `param_denoise['ksize'] = 5`; this script re-runs
      those cells, so every tuned value carries over automatically).
-  2. Shut down the trial-1 kernel (frees RAM / dask workers).
-  3. Edit the CONFIG block below (DAY, and SUBSET_MC if you drew a motion mask),
-     then run from Terminal:
+  2. Shut down that notebook's kernel (frees RAM / dask workers).
+  3. Edit the CONFIG block below (DATA_ROOT, DAYS, and SUBSET_MC if you drew a
+     motion mask), then run from Terminal (or the Run button in your IDE, with the
+     minian environment selected as the interpreter):
 
         conda activate minian
         python run_minian_batch.py
 
-     Optional: pass a day and/or specific trials on the command line, e.g.
+     Optional: pass one day and/or specific trials on the command line, e.g.
         python run_minian_batch.py 2025_07_22
         python run_minian_batch.py 2025_07_21 11_06_10 11_10_33
+        python run_minian_batch.py vonFrey/2026_10_07
 
 What it does for each trial:
   - copies Minian.ipynb in memory, appends overrides to the parameters cell
@@ -47,9 +49,25 @@ from nbclient import NotebookClient
 from nbclient.exceptions import CellExecutionError
 
 # ============================== CONFIG ======================================
-# Folder holding one animal's recording days: DATA_ROOT/<DAY>/<TRIAL>/Miniscope/*.avi
-DATA_ROOT = Path("/Volumes/data/Golden_Lab_Users/<YOUR_FOLDER>/<ANIMAL>")
-DAY = "2025_07_21"
+# Folder holding one animal's recording days: DATA_ROOT/<DAY>/<TRIAL>/<video folder>/*.avi
+# Reading long recordings straight off the server can fail mid-run if the network
+# drops, so copy the animal's folder from the server to this computer first (same
+# folder layout) and point DATA_ROOT at the copy, e.g. ~/minian_data/<ANIMAL>.
+DATA_ROOT = Path.home() / "minian_data" / "F02"
+
+# Day folders to process, in order. Each is a path inside DATA_ROOT that holds
+# HH_MM_SS trial folders, so it can be nested (e.g. a task folder, then the date).
+# Results keep the same layout: RESULTS_ROOT/<day folder>/<TRIAL>/.
+# A day given on the command line replaces this list.
+DAYS = [
+    "2026_10_27",
+    "2026_11_04",
+    "2026_11_11",
+    "2026_11_13",
+    "2026_11_17",
+    "vonFrey/2026_10_07",
+    "coldramp/F02_GE/2026_10_06",
+]
 
 # Notebook whose (tuned) cells are reused for every trial.
 TEMPLATE_NB = Path(__file__).resolve().parent / "Minian.ipynb"
@@ -63,12 +81,19 @@ TEMPLATE_NB = Path(__file__).resolve().parent / "Minian.ipynb"
 INTERMEDIATE_ROOT = Path.home() / "minian_scratch"  # -> minian_intermediate_<TRIAL>
 RESULTS_ROOT = Path.home() / "minian_results" / DATA_ROOT.name  # -> <DAY>/<TRIAL>/
 
-# Trial folders look like HH_MM_SS; anything else (e.g. the GCAMP6S_... baseline)
-# is ignored. Trial 1 (first in time order) is skipped because it is run by hand.
+# Trial folders look like HH_MM_SS; anything else (e.g. the GCAMP6S_... baseline,
+# or the TDT F02-261027-... folders) is ignored.
 TRIAL_NAME_RE = re.compile(r"^\d{2}_\d{2}_\d{2}$")
-SKIP_FIRST_TRIAL = True
+# True: skip the first trial of each day (you ran it by hand). False: run every
+# trial. Either way, a trial that already has results is skipped, so a trial you
+# ran by hand with out_dir set to its RESULTS_ROOT folder is never redone.
+SKIP_FIRST_TRIAL = False
 
-# Video file names to look for in each trial's Miniscope folder, tried in order;
+# Name of the folder inside each trial that holds the videos, tried in order
+# (the Miniscope software names it after the scope: M01 used "Miniscope", F02 "Toddes_mini2").
+VIDEO_SUBFOLDERS = ["Miniscope", "Toddes_mini2"]
+
+# Video file names to look for in each trial's video folder, tried in order;
 # the first pattern that matches any file is used for that trial. Some trials were
 # renamed to Trial_1.avi, others still have the Miniscope default 0.avi, 1.avi, ...
 VIDEO_PATTERNS = [r"^Trial_[0-9]+\.avi$", r"^[0-9]+\.avi$"]
@@ -180,7 +205,10 @@ os.makedirs(out_dir, exist_ok=True)
 
 
 def run_trial(template, day, trial):
-    dpath = DATA_ROOT / day / trial / "Miniscope"
+    trial_dir = DATA_ROOT / day / trial
+    dpath = next((trial_dir / s for s in VIDEO_SUBFOLDERS if (trial_dir / s).is_dir()), None)
+    if dpath is None:
+        return "skipped", f"no video folder named any of {VIDEO_SUBFOLDERS} in {trial_dir}"
     intpath = INTERMEDIATE_ROOT / f"minian_intermediate_{trial}"
     out_dir = RESULTS_ROOT / day / trial
 
@@ -195,6 +223,11 @@ def run_trial(template, day, trial):
         return "skipped", f"results already exist in {out_dir} (delete to re-run)"
 
     out_dir.mkdir(parents=True, exist_ok=True)
+    # Keep the recording's frame rate (metaData.json) and timestamped notes (notes.csv)
+    # next to the results; analyze_across_days.py reads the frame rate from here.
+    for src in (dpath / "metaData.json", trial_dir / "notes.csv"):
+        if src.exists():
+            shutil.copy(src, out_dir / src.name)
     # Start from an empty intermediate folder: open_minian(intpath) loads every
     # zarr in it, and a half-written one from an earlier failed run breaks it.
     if intpath.exists():
@@ -236,33 +269,34 @@ def run_trial(template, day, trial):
 
 
 def main():
-    day = sys.argv[1] if len(sys.argv) > 1 else DAY
+    days = [sys.argv[1]] if len(sys.argv) > 1 else list(DAYS)
     only = sys.argv[2:] or None
-    day_dir = DATA_ROOT / day
-    if not day_dir.is_dir():
-        sys.exit(f"{day_dir} not found - is the lab server mounted?")
+    for day in days:
+        if not (DATA_ROOT / day).is_dir():
+            sys.exit(f"{DATA_ROOT / day} not found - is the lab server mounted?")
 
     template = nbformat.read(TEMPLATE_NB, as_version=4)
-    trials = find_trials(day_dir, only)
-    (RESULTS_ROOT / day).mkdir(parents=True, exist_ok=True)
     INTERMEDIATE_ROOT.mkdir(parents=True, exist_ok=True)
-    # Snapshot the template so later edits to Minian.ipynb don't change this batch.
-    shutil.copy(TEMPLATE_NB, RESULTS_ROOT / day / "template_used.ipynb")
-
-    print(f"Day {day}: running {len(trials)} trials: {trials}")
-    print(f"Saving results on this computer to: {RESULTS_ROOT / day}\n")
+    print(f"Saving results on this computer to: {RESULTS_ROOT}\n")
     summary = []
-    for k, trial in enumerate(trials, 1):
-        print(f"=== ({k}/{len(trials)}) {trial} -> {RESULTS_ROOT / day / trial} ===", flush=True)
-        status, msg = run_trial(template, day, trial)
-        print(f"=== {trial}: {status.upper()} {msg}\n", flush=True)
-        summary.append((trial, status, msg))
-        with open(RESULTS_ROOT / day / "batch_log.txt", "a") as f:
-            f.write(f"{time.strftime('%Y-%m-%d %H:%M')}\t{trial}\t{status}\t{msg}\n")
+    for day in days:
+        trials = find_trials(DATA_ROOT / day, only)
+        (RESULTS_ROOT / day).mkdir(parents=True, exist_ok=True)
+        # Snapshot the template so later edits to Minian.ipynb don't change this batch.
+        shutil.copy(TEMPLATE_NB, RESULTS_ROOT / day / "template_used.ipynb")
+        print(f"Day {day}: running {len(trials)} trial(s): {trials}")
+        for k, trial in enumerate(trials, 1):
+            print(f"=== {day} ({k}/{len(trials)}) {trial} -> {RESULTS_ROOT / day / trial} ===",
+                  flush=True)
+            status, msg = run_trial(template, day, trial)
+            print(f"=== {trial}: {status.upper()} {msg}\n", flush=True)
+            summary.append((f"{day}/{trial}", status, msg))
+            with open(RESULTS_ROOT / day / "batch_log.txt", "a") as f:
+                f.write(f"{time.strftime('%Y-%m-%d %H:%M')}\t{trial}\t{status}\t{msg}\n")
 
     print("Summary:")
-    for trial, status, msg in summary:
-        print(f"  {trial}: {status} {msg}")
+    for name, status, msg in summary:
+        print(f"  {name}: {status} {msg}")
 
 
 if __name__ == "__main__":
